@@ -2,7 +2,13 @@ import unittest
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from app.main import app
-from app.models.empresario import EmpresarioResponse, SincronizacionResponse
+from app.models.empresario import (
+    EmpresarioResponse,
+    SincronizacionResponse,
+    BitacoraResumenResponse,
+    DiagnosticoItem,
+    ResumenFinanciero,
+)
 
 
 class TestApiEndpoints(unittest.TestCase):
@@ -68,12 +74,30 @@ class TestApiEndpoints(unittest.TestCase):
         res_404 = self.client.get("/api/empresarios/000000")
         self.assertEqual(res_404.status_code, 404)
 
+    @patch("app.api.empresarios.data_pipeline_service")
+    def test_obtener_bitacora_empresario(self, mock_pipeline):
+        """Verifica GET /api/empresarios/{id}/bitacora con datos estructurados."""
+        mock_pipeline.obtener_bitacora_empresario.return_value = BitacoraResumenResponse(
+            empresario_id="80442045",
+            archivo_bitacora="Bitacora_80442045.xlsx",
+            datos_negocio={"nombre_negocio": "Muebles Ortiz"},
+            finanzas=ResumenFinanciero(ingresos_totales=2500000.0, saldo_caja=1820000.0),
+            productos_costeados=["Estante"],
+            diagnostico_items=[DiagnosticoItem(tipo="success", mensaje="Saldo en caja positivo")],
+            problematicas=["Ventas Digitales"],
+            resumen_rag="Resumen bitácora",
+            origen="drive",
+        )
+
+        res = self.client.get("/api/empresarios/80442045/bitacora")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["finanzas"]["ingresos_totales"], 2500000.0)
+        self.assertEqual(res.json()["problematicas"], ["Ventas Digitales"])
+
     @patch("app.api.ia.gemini_service")
-    @patch("app.api.ia.excel_service")
-    @patch("app.api.ia.drive_service")
     @patch("app.api.ia.data_pipeline_service")
-    def test_consulta_ia_con_bitacora_mock(self, mock_pipeline, mock_drive, mock_excel, mock_gemini):
-        """Verifica orquestación RAG en POST /api/consulta-ia sin llamadas reales externas."""
+    def test_consulta_ia_con_bitacora_mock(self, mock_pipeline, mock_gemini):
+        """Verifica orquestación RAG en POST /api/consulta-ia usando caché de bitácoras."""
         mock_pipeline.obtener_empresario_por_id.return_value = EmpresarioResponse(
             id="80442045",
             cedula="80442045",
@@ -84,8 +108,12 @@ class TestApiEndpoints(unittest.TestCase):
             archivo_bitacora="Bitacora_80442045.xlsx",
             bitacora_file_id="drive-file-123",
         )
-        mock_drive.descargar_archivo_bytes.return_value = b"xlsx-bytes"
-        mock_excel.extraer_resumen_bitacora.return_value = "Ventas mensuales: $2.000.000"
+        mock_pipeline.obtener_bitacora_empresario.return_value = BitacoraResumenResponse(
+            empresario_id="80442045",
+            archivo_bitacora="Bitacora_80442045.xlsx",
+            resumen_rag="Ventas mensuales: $2.500.000",
+            origen="cache",
+        )
         mock_gemini.consultar = AsyncMock(return_value="Recomendación estratégica WWB")
         mock_gemini.active_model_name = "gemini-2.5-flash"
 

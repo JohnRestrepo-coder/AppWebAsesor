@@ -2,7 +2,13 @@ import time
 import re
 from datetime import datetime
 from typing import Optional, List, Dict
-from app.models.empresario import EmpresarioResponse, SincronizacionResponse
+from app.models.empresario import (
+    EmpresarioResponse,
+    SincronizacionResponse,
+    BitacoraResumenResponse,
+    DiagnosticoItem,
+    ResumenFinanciero,
+)
 from app.services.drive_service import drive_service
 from app.services.excel_service import excel_service
 from app.utils.constants import FOLDER_ASESORIAS_NAME, FOLDER_ASESORIAS_2026_NAME, FILE_LISTA_EMPRENDEDORES_NAME
@@ -70,6 +76,8 @@ class DataPipelineService:
         self._drive_status: str = "disconnected"
         self._mensaje_status: str = "Inicializando pipeline de datos..."
         self._ultima_sync: str = "Nunca"
+        # Caché en memoria de bitácoras parseadas indexada por bitacora_file_id
+        self._bitacora_cache: Dict[str, tuple[float, BitacoraResumenResponse]] = {}
 
     def _es_cache_valida(self) -> bool:
         if self._cache_data is None:
@@ -89,6 +97,10 @@ class DataPipelineService:
                 total_empresarios=len(self._cache_data),
                 empresarios=self._cache_data
             )
+
+        if forzar:
+            # Al forzar sincronización del catálogo también invalidamos la caché de bitácoras
+            self._bitacora_cache.clear()
 
         # Sincronización real con Google Drive
         try:
@@ -170,5 +182,62 @@ class DataPipelineService:
             if emp.id == id_o_cedula or emp.cedula == id_o_cedula:
                 return emp
         return None
+
+    def obtener_bitacora_empresario(self, id_o_cedula: str) -> Optional[BitacoraResumenResponse]:
+        """
+        Retorna el resumen estructurado y texto RAG de la bitácora de un empresario.
+        Utiliza caché en memoria por bitacora_file_id (TTL 10 min) para evitar descargas repetidas.
+        """
+        emp = self.obtener_empresario_por_id(id_o_cedula)
+        if not emp:
+            return None
+
+        file_id = emp.bitacora_file_id
+        if emp.tiene_bitacora and file_id and not file_id.startswith("mock-drive-id-"):
+            cached = self._bitacora_cache.get(file_id)
+            if cached and (time.time() - cached[0]) < self.CACHE_TTL_SEGUNDOS:
+                return cached[1].model_copy(update={"origen": "cache"})
+
+            try:
+                bytes_excel = drive_service.descargar_archivo_bytes(file_id)
+                estructurada = excel_service.extraer_bitacora_estructurada(bytes_excel)
+                respuesta = BitacoraResumenResponse(
+                    empresario_id=emp.id,
+                    archivo_bitacora=emp.archivo_bitacora,
+                    datos_negocio=estructurada["datos_negocio"],
+                    finanzas=ResumenFinanciero(**estructurada["finanzas"]),
+                    productos_costeados=estructurada["productos_costeados"],
+                    diagnostico_items=[DiagnosticoItem(**d) for d in estructurada["diagnostico_items"]],
+                    problematicas=estructurada["problematicas"],
+                    resumen_rag=estructurada["resumen_rag"],
+                    origen="drive",
+                )
+                self._bitacora_cache[file_id] = (time.time(), respuesta)
+                return respuesta
+            except Exception as e:
+                print(f"⚠️ No se pudo descargar/parsear bitácora '{file_id}': {e}")
+
+        # Fallback estructurado cuando no hay bitácora real o falla la descarga
+        resumen_contingencia = excel_service.generar_contexto_contingencia(
+            emp.nombre,
+            emp.empresa or "Microempresa Registrada",
+            emp.sector or "Por Definir",
+        )
+        return BitacoraResumenResponse(
+            empresario_id=emp.id,
+            archivo_bitacora=emp.archivo_bitacora,
+            datos_negocio={"nombre_negocio": emp.empresa or "Microempresa Registrada"},
+            finanzas=ResumenFinanciero(),
+            productos_costeados=[],
+            diagnostico_items=[
+                DiagnosticoItem(tipo="warning", mensaje="Bitácora pendiente de sincronización real desde Drive."),
+                DiagnosticoItem(tipo="warning", mensaje="Validar separación de finanzas personales y del negocio."),
+                DiagnosticoItem(tipo="danger", mensaje="Confirmar presencia y ventas en canal digital."),
+            ],
+            problematicas=["Ventas Digitales", "Separación de Finanzas", "Registro de Costos"],
+            resumen_rag=resumen_contingencia,
+            origen="contingencia",
+        )
+
 
 data_pipeline_service = DataPipelineService()

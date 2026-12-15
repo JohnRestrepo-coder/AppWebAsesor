@@ -1,9 +1,9 @@
 from fastapi import APIRouter, HTTPException, Query
-from typing import Optional
-from app.models.empresario import EmpresarioResponse, SincronizacionResponse
+from app.models.empresario import EmpresarioResponse, SincronizacionResponse, BitacoraResumenResponse
 from app.services.data_pipeline_service import data_pipeline_service
 
 router = APIRouter(prefix="/api", tags=["Empresarios"])
+
 
 @router.get("/empresarios", response_model=SincronizacionResponse)
 def listar_empresarios(force: bool = Query(False, description="Forzar actualización desde Google Drive")):
@@ -16,6 +16,7 @@ def listar_empresarios(force: bool = Query(False, description="Forzar actualizac
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error en pipeline de datos: {str(e)}")
 
+
 @router.post("/empresarios/sincronizar", response_model=SincronizacionResponse)
 def forzar_sincronizacion():
     """
@@ -26,6 +27,7 @@ def forzar_sincronizacion():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error al forzar sincronización: {str(e)}")
 
+
 @router.get("/empresarios/{id_o_cedula}", response_model=EmpresarioResponse)
 def obtener_detalle_empresario(id_o_cedula: str):
     """
@@ -35,3 +37,15 @@ def obtener_detalle_empresario(id_o_cedula: str):
     if not empresario:
         raise HTTPException(status_code=404, detail=f"Empresario con ID o Cédula '{id_o_cedula}' no encontrado.")
     return empresario
+
+
+@router.get("/empresarios/{id_o_cedula}/bitacora", response_model=BitacoraResumenResponse)
+def obtener_bitacora_empresario(id_o_cedula: str):
+    """
+    Obtiene el diagnóstico estructurado, cifras financieras y problemáticas
+    extraídas desde la bitácora en Google Drive (con caché en memoria).
+    """
+    bitacora = data_pipeline_service.obtener_bitacora_empresario(id_o_cedula)
+    if not bitacora:
+        raise HTTPException(status_code=404, detail=f"Empresario con ID o Cédula '{id_o_cedula}' no encontrado.")
+    return bitacora

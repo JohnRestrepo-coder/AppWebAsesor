@@ -93,6 +93,37 @@ class TestDataPipelineService(unittest.TestCase):
         self.assertEqual(emp.cedula, "80442045")
         self.assertIsNone(self.pipeline.obtener_empresario_por_id("inexistente"))
 
+    @patch("app.services.data_pipeline_service.excel_service")
+    @patch("app.services.data_pipeline_service.drive_service")
+    def test_obtener_bitacora_empresario_y_cache(self, mock_drive, mock_excel):
+        """Verifica descarga, parseo estructurado y caché por bitacora_file_id."""
+        mock_drive.buscar_id_por_nombre.side_effect = ["f1", "f2", "f3"]
+        mock_drive.descargar_archivo_bytes.side_effect = [b"lista", b"bitacora-bytes"]
+        mock_excel.procesar_hoja_emprendedores.return_value = [
+            {"id": "101", "cedula": "4861038", "nombre": "Jenny Ojeda", "empresa": "Negocio J", "sector": "Comercio"}
+        ]
+        mock_drive.listar_archivos_carpeta.return_value = [
+            {"id": "drive-bit-486", "name": "BITACORA 4861038 JENNY.xlsx"}
+        ]
+        mock_excel.extraer_bitacora_estructurada.return_value = {
+            "datos_negocio": {"nombre_negocio": "Negocio J"},
+            "finanzas": {"ingresos_totales": 1500000.0},
+            "productos_costeados": ["Arepa"],
+            "diagnostico_items": [{"tipo": "success", "mensaje": "OK"}],
+            "problematicas": ["Ventas Digitales"],
+            "resumen_rag": "Resumen limpio de bitácora",
+        }
+
+        bit1 = self.pipeline.obtener_bitacora_empresario("4861038")
+        self.assertIsNotNone(bit1)
+        self.assertEqual(bit1.origen, "drive")
+        self.assertEqual(bit1.finanzas.ingresos_totales, 1500000.0)
+
+        # Segunda llamada debe responder desde caché sin descargar nuevamente
+        bit2 = self.pipeline.obtener_bitacora_empresario("4861038")
+        self.assertEqual(bit2.origen, "cache")
+        self.assertEqual(mock_drive.descargar_archivo_bytes.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
