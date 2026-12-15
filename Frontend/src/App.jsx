@@ -11,6 +11,8 @@ export default function App() {
   const {
     empresarios,
     empresarioActivo,
+    bitacoraActiva,
+    cargandoBitacora,
     empresariosFiltrados,
     cargando,
     sincronizando,
@@ -135,8 +137,8 @@ export default function App() {
                         negocio: empresarioActivo.empresa || 'Microempresa Registrada'
                       }} 
                     />
-                    <DiagnosticoCard />
-                    <ProblematicasCard />
+                    <DiagnosticoCard bitacora={bitacoraActiva} cargando={cargandoBitacora} />
+                    <ProblematicasCard bitacora={bitacoraActiva} cargando={cargandoBitacora} />
                   </div>
 
                   {/* COLUMNA DERECHA: ASISTENTE INTELIGENTE IA */}

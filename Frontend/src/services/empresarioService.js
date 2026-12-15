@@ -105,6 +105,30 @@ export const obtenerEmpresarioPorId = async (id) => {
   }
 };
 
+/**
+ * Obtiene el diagnóstico estructurado, cifras financieras y problemáticas
+ * extraídas de la bitácora del empresario activo.
+ */
+export const obtenerBitacoraEmpresario = async (id) => {
+  try {
+    const response = await axios.get(`${API_BASE_URL}/empresarios/${id}/bitacora`, { timeout: 8000 });
+    return response.data;
+  } catch (error) {
+    console.warn('⚠️ Usando diagnóstico de contingencia en frontend:', error.message);
+    return {
+      empresario_id: String(id),
+      diagnostico_items: [
+        { tipo: 'warning', mensaje: 'Bitácora pendiente de sincronización con el servidor.' },
+        { tipo: 'warning', mensaje: 'Validar separación de finanzas personales y del negocio.' },
+        { tipo: 'danger', mensaje: 'Confirmar presencia y ventas en canal digital.' }
+      ],
+      problematicas: ['Ventas Digitales', 'Separación de Finanzas', 'Registro de Costos'],
+      finanzas: {},
+      origen: 'contingencia'
+    };
+  }
+};
+
 export const consultarIA = async (empresarioId, pregunta, tipoAnalisis = "general") => {
   try {
     const response = await axios.post(`${API_BASE_URL}/consulta-ia`, {

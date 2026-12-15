@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { obtenerEmpresarios, forzarSincronizacion } from '../services/empresarioService';
+import { obtenerEmpresarios, forzarSincronizacion, obtenerBitacoraEmpresario } from '../services/empresarioService';
 
 export function useEmpresarios() {
   const [empresarios, setEmpresarios] = useState([]);
   const [empresarioActivo, setEmpresarioActivo] = useState(null);
+  const [bitacoraActiva, setBitacoraActiva] = useState(null);
+  const [cargandoBitacora, setCargandoBitacora] = useState(false);
   const [busqueda, setBusqueda] = useState('');
   const [cargando, setCargando] = useState(true);
   const [sincronizando, setSincronizando] = useState(false);
@@ -76,9 +78,32 @@ export function useEmpresarios() {
     setEmpresarioActivo(emp);
   }, []);
 
+  // Cargar diagnóstico estructurado cuando cambia el empresario activo
+  useEffect(() => {
+    if (!empresarioActivo) {
+      setBitacoraActiva(null);
+      return;
+    }
+    let montado = true;
+    setCargandoBitacora(true);
+    obtenerBitacoraEmpresario(empresarioActivo.id || empresarioActivo.cedula)
+      .then((data) => {
+        if (montado) setBitacoraActiva(data);
+      })
+      .finally(() => {
+        if (montado) setCargandoBitacora(false);
+      });
+
+    return () => {
+      montado = false;
+    };
+  }, [empresarioActivo]);
+
   return {
     empresarios,
     empresarioActivo,
+    bitacoraActiva,
+    cargandoBitacora,
     empresariosFiltrados,
     cargando,
     sincronizando,
