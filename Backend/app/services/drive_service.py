@@ -82,6 +82,21 @@ class GoogleDriveService:
         
         return results.get('files', [])
 
+    def listar_subcarpetas(self, folder_id: str) -> List[Dict]:
+        """
+        Devuelve todas las subcarpetas contenidas dentro de una carpeta específica en Google Drive.
+        """
+        service = self.get_drive_client()
+        query = f"'{folder_id}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
+
+        results = service.files().list(
+            q=query,
+            fields="files(id, name)",
+            pageSize=1000
+        ).execute()
+
+        return results.get('files', [])
+
     def descargar_archivo_bytes(self, file_id: str) -> bytes:
         """
         Descarga el contenido de un archivo desde Google Drive a un stream en memoria RAM.

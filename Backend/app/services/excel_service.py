@@ -14,6 +14,7 @@ HOJAS_CURRICULARES_PREFIJOS = (
     "nivel 4",
     "nombres de las asesor",
     "observaciones generales",
+    "lista de datos",
 )
 
 
@@ -70,31 +71,59 @@ class ExcelService:
 
     @staticmethod
     def _extraer_numero_en_fila(celdas: List[str], etiqueta_regex: str) -> Optional[float]:
-        """Busca una etiqueta financiera en una fila y retorna el último valor numérico válido."""
+        """Busca una etiqueta financiera en una fila y retorna el valor numérico inmediato de su bloque."""
         for idx, celda in enumerate(celdas):
             if re.search(etiqueta_regex, celda, re.IGNORECASE):
-                numeros = [ExcelService._parsear_numero(c) for c in celdas[idx + 1:]]
-                numeros_validos = [n for n in numeros if n is not None]
-                if numeros_validos:
-                    return numeros_validos[-1]
+                for candidato in celdas[idx + 1:]:
+                    numero = ExcelService._parsear_numero(candidato)
+                    if numero is not None:
+                        return numero
+                    # Si aparece otra etiqueta de texto antes de un número, pertenece a otro bloque paralelo
+                    break
+        return None
+
+    @staticmethod
+    def _buscar_columna(columnas: List[str], exactas: tuple[str, ...], parciales: tuple[str, ...] = (), excluir: tuple[str, ...] = ()) -> Optional[str]:
+        """Prioriza coincidencia exacta de columna antes de buscar coincidencias parciales."""
+        for objetivo in exactas:
+            if objetivo in columnas:
+                return objetivo
+        for col in columnas:
+            if any(ex in col for ex in excluir):
+                continue
+            if any(parcial in col for parcial in parciales):
+                return col
         return None
 
     @staticmethod
     def procesar_hoja_emprendedores(contenido_bytes: bytes) -> List[Dict[str, Any]]:
         """
-        Procesa el archivo 'Lista Emprendedores.xlsx', leyendo específicamente la hoja 'Emprendedores'.
-        Mapea las columnas: ID, Cedula, Nombre, Apellido, Empresa, Sector.
+        Procesa el archivo maestro ('Lista Emprendedores.xlsx' o formato CRM 'DX1').
+        Soporta las pestañas 'Emprendedores' y 'Reporte Dx CRM', mapeando ID, cédula/documento,
+        nombre completo, empresa/negocio y sector/actividad económica.
         """
         try:
-            df = pd.read_excel(io.BytesIO(contenido_bytes), sheet_name="Emprendedores", engine="openpyxl")
-            df.columns = [str(col).strip().lower() for col in df.columns]
+            excel_file = pd.ExcelFile(io.BytesIO(contenido_bytes), engine="openpyxl")
+            hoja_objetivo = next(
+                (h for h in excel_file.sheet_names if h.strip().lower() == "emprendedores"),
+                None,
+            )
+            if not hoja_objetivo:
+                hoja_objetivo = next(
+                    (h for h in excel_file.sheet_names if "reporte dx crm" in h.strip().lower()),
+                    excel_file.sheet_names[0],
+                )
 
-            col_id = next((c for c in df.columns if c == "id"), None)
-            col_cedula = next((c for c in df.columns if "cedula" in c or "cédula" in c), None)
-            col_nombre = next((c for c in df.columns if "nombre" in c), None)
-            col_apellido = next((c for c in df.columns if "apellido" in c), None)
-            col_empresa = next((c for c in df.columns if "empresa" in c or "negocio" in c), None)
-            col_sector = next((c for c in df.columns if "sector" in c or "actividad" in c), None)
+            df = pd.read_excel(excel_file, sheet_name=hoja_objetivo)
+            df.columns = [str(col).strip().lower() for col in df.columns]
+            cols = list(df.columns)
+
+            col_id = ExcelService._buscar_columna(cols, ("id",))
+            col_cedula = ExcelService._buscar_columna(cols, ("documento", "cedula", "cédula"), ("cedula", "cédula", "documento"), excluir=("tipo_documento",))
+            col_nombre = ExcelService._buscar_columna(cols, ("nombre",), ("nombre",), excluir=("red_social",))
+            col_apellido = ExcelService._buscar_columna(cols, ("apellido",), ("apellido",))
+            col_empresa = ExcelService._buscar_columna(cols, ("negocio", "empresa"), ("empresa", "negocio"), excluir=("tiene negocio", "objetivo", "ubicacion", "ingresos", "horarios"))
+            col_sector = ExcelService._buscar_columna(cols, ("actividad_economica", "sector", "tipo_empresa"), ("sector", "actividad"))
 
             emprendedores = []
             for _, row in df.iterrows():
@@ -105,13 +134,16 @@ class ExcelService:
                 if not cedula:
                     continue
 
-                nombre_str = str(row[col_nombre]).strip() if col_nombre and pd.notna(row[col_nombre]) else ""
-                apellido_str = str(row[col_apellido]).strip() if col_apellido and pd.notna(row[col_apellido]) else ""
+                nombre_str = ExcelService._limpiar_celda(row[col_nombre]) if col_nombre else ""
+                apellido_str = ExcelService._limpiar_celda(row[col_apellido]) if col_apellido else ""
                 nombre_completo = f"{nombre_str} {apellido_str}".strip().title()
-                id_registro = str(row[col_id]) if col_id and pd.notna(row[col_id]) else cedula
+                id_raw = ExcelService._limpiar_celda(row[col_id]) if col_id else ""
+                id_registro = id_raw if id_raw else cedula
 
-                empresa_val = str(row[col_empresa]).strip() if col_empresa and pd.notna(row[col_empresa]) else "Microempresa Registrada"
-                sector_val = str(row[col_sector]).strip() if col_sector and pd.notna(row[col_sector]) else "Por Definir"
+                empresa_raw = ExcelService._limpiar_celda(row[col_empresa]) if col_empresa else ""
+                sector_raw = ExcelService._limpiar_celda(row[col_sector]) if col_sector else ""
+                empresa_val = empresa_raw if empresa_raw else "Microempresa Registrada"
+                sector_val = sector_raw if sector_raw else "Por Definir"
 
                 emprendedores.append({
                     "id": id_registro,
@@ -124,7 +156,7 @@ class ExcelService:
             return emprendedores
 
         except Exception as e:
-            raise ValueError(f"Error procesando la pestaña 'Emprendedores': {str(e)}")
+            raise ValueError(f"Error procesando la hoja de emprendedores: {str(e)}")
 
     @staticmethod
     def extraer_bitacora_estructurada(contenido_bytes: bytes) -> Dict[str, Any]:
@@ -175,7 +207,7 @@ class ExcelService:
                     if val:
                         datos_negocio["nombre_negocio"] = val
                 if not datos_negocio.get("actividad_economica"):
-                    val = ExcelService._extraer_valor_en_fila(celdas, r"^Actividad Econ[oó]mica$")
+                    val = ExcelService._extraer_valor_en_fila(celdas, r"^(Actividad Econ[oó]mica|Producto o servicio ofertado descripci[oó]n)$")
                     if val:
                         datos_negocio["actividad_economica"] = val
                 if not datos_negocio.get("redes_sociales"):
@@ -183,23 +215,29 @@ class ExcelService:
                     if val:
                         datos_negocio["redes_sociales"] = val
                 if not datos_negocio.get("tiempo_inicio"):
-                    val = ExcelService._extraer_valor_en_fila(celdas, r"Hace cuanto tiempo inicio")
+                    val = ExcelService._extraer_valor_en_fila(celdas, r"^(Hace cuanto tiempo inicio|Fecha de creaci[oó]n del negocio)$")
                     if val:
                         datos_negocio["tiempo_inicio"] = val
                 if not datos_negocio.get("expectativa"):
-                    val = ExcelService._extraer_valor_en_fila(celdas, r"^Expectativa que tiene")
+                    val = ExcelService._extraer_valor_en_fila(celdas, r"^(Expectativa que tiene|¿Qu[eé] desea aprender.*Yar[uú] Virtual\??)$")
                     if val:
                         datos_negocio["expectativa"] = val
+                if not datos_negocio.get("objetivo_comercial"):
+                    val = ExcelService._extraer_valor_en_fila(celdas, r"^Objetivo Comercial$")
+                    if val:
+                        datos_negocio["objetivo_comercial"] = val
 
                 # Extracción de métricas financieras clave
-                if finanzas["ingresos_totales"] is None and any(re.search(r"^TOTAL INGRESOS$", c, re.IGNORECASE) for c in celdas):
-                    finanzas["ingresos_totales"] = ExcelService._extraer_numero_en_fila(celdas, r"^TOTAL INGRESOS$")
+                if finanzas["ingresos_totales"] is None and any(re.search(r"^(TOTAL INGRESOS|Ventas( del [uú]ltimo mes| del mes)?)$", c, re.IGNORECASE) for c in celdas):
+                    finanzas["ingresos_totales"] = ExcelService._extraer_numero_en_fila(celdas, r"^(TOTAL INGRESOS|Ventas( del [uú]ltimo mes| del mes)?)$")
                 if finanzas["costos_fijos"] is None and any(re.search(r"^TOTAL COSTOS FIJOS$", c, re.IGNORECASE) for c in celdas):
                     finanzas["costos_fijos"] = ExcelService._extraer_numero_en_fila(celdas, r"^TOTAL COSTOS FIJOS$")
                 if finanzas["costos_variables"] is None and any(re.search(r"^TOTAL COSTOS VARIABLES$", c, re.IGNORECASE) for c in celdas):
                     finanzas["costos_variables"] = ExcelService._extraer_numero_en_fila(celdas, r"^TOTAL COSTOS VARIABLES$")
-                if finanzas["saldo_caja"] is None and any(re.search(r"^SALDO TOTAL EN CAJA$", c, re.IGNORECASE) for c in celdas):
-                    finanzas["saldo_caja"] = ExcelService._extraer_numero_en_fila(celdas, r"^SALDO TOTAL EN CAJA$")
+                if any(re.search(r"^(SALDO TOTAL EN CAJA|Saldo en Caja)$", c, re.IGNORECASE) for c in celdas):
+                    saldo_leido = ExcelService._extraer_numero_en_fila(celdas, r"^(SALDO TOTAL EN CAJA|Saldo en Caja)$")
+                    if saldo_leido is not None and (finanzas["saldo_caja"] is None or saldo_leido != 0):
+                        finanzas["saldo_caja"] = saldo_leido
                 if en_bloque_gastos_personales and any(re.search(r"^TOTAL$", c, re.IGNORECASE) for c in celdas):
                     total_gp = ExcelService._extraer_numero_en_fila(celdas, r"^TOTAL$")
                     if total_gp is not None:
@@ -210,8 +248,8 @@ class ExcelService:
                     finanzas["estado_caja"] = next(c for c in celdas if c in {"Positivo", "Negativo"})
 
                 # Extracción de productos costeados
-                prod = ExcelService._extraer_valor_en_fila(celdas, r"(Producto o servicio a costear|Nombre del producto a costear)")
-                if prod and prod not in productos_costeados and not prod.lower().startswith("proceso"):
+                prod = ExcelService._extraer_valor_en_fila(celdas, r"^(Producto o servicio a costear|Nombre del producto a costear|Servicio a costear|Producto a costear)")
+                if prod and prod not in productos_costeados and not prod.lower().startswith(("proceso", "xx")):
                     productos_costeados.append(prod)
 
                 if len(filas_limpias) < 80:
@@ -220,6 +258,9 @@ class ExcelService:
             if filas_limpias:
                 resumen_partes.append(f"\n--- Contenido de la hoja '{hoja}' ---")
                 resumen_partes.append("\n".join(filas_limpias))
+
+        if finanzas["estado_caja"] is None and finanzas["saldo_caja"] is not None:
+            finanzas["estado_caja"] = "Positivo" if finanzas["saldo_caja"] > 0 else "Negativo"
 
         diagnostico_items, problematicas = ExcelService._construir_diagnostico(
             datos_negocio=datos_negocio,

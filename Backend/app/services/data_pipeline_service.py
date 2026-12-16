@@ -9,6 +9,7 @@ from app.models.empresario import (
     DiagnosticoItem,
     ResumenFinanciero,
 )
+from app.config.settings import settings
 from app.services.drive_service import drive_service
 from app.services.excel_service import excel_service
 from app.utils.constants import FOLDER_ASESORIAS_NAME, FOLDER_ASESORIAS_2026_NAME, FILE_LISTA_EMPRENDEDORES_NAME
@@ -84,6 +85,85 @@ class DataPipelineService:
             return False
         return (time.time() - self._cache_timestamp) < self.CACHE_TTL_SEGUNDOS
 
+    @staticmethod
+    def _resolver_carpeta_raiz() -> str:
+        """Retorna el ID de la carpeta raíz configurado en .env o busca 'Asesorias' por nombre."""
+        if settings.GOOGLE_DRIVE_FOLDER_ID:
+            return settings.GOOGLE_DRIVE_FOLDER_ID
+        return drive_service.buscar_id_por_nombre(FOLDER_ASESORIAS_NAME, es_carpeta=True)
+
+    @staticmethod
+    def _resolver_archivo_maestro(id_folder_raiz: str) -> str:
+        """Busca 'Lista Emprendedores.xlsx' o, en su defecto, un maestro DX1/CRM en la carpeta raíz."""
+        try:
+            return drive_service.buscar_id_por_nombre(FILE_LISTA_EMPRENDEDORES_NAME, parent_id=id_folder_raiz)
+        except FileNotFoundError:
+            archivos = drive_service.listar_archivos_carpeta(id_folder_raiz)
+            for archivo in archivos:
+                nombre = archivo.get("name", "").lower()
+                if any(clave in nombre for clave in ("dx1", "lista", "emprendedor", "crm")):
+                    return archivo["id"]
+            if archivos:
+                return archivos[0]["id"]
+            raise
+
+    @staticmethod
+    def _resolver_carpeta_bitacoras(id_folder_raiz: str) -> str:
+        """Busca la carpeta de bitácoras ('Asesorias_2026') o subcarpetas equivalentes ('Archivp', 'Archivo')."""
+        try:
+            return drive_service.buscar_id_por_nombre(FOLDER_ASESORIAS_2026_NAME, parent_id=id_folder_raiz, es_carpeta=True)
+        except FileNotFoundError:
+            subcarpetas = drive_service.listar_subcarpetas(id_folder_raiz)
+            if isinstance(subcarpetas, list):
+                for carpeta in subcarpetas:
+                    nombre = carpeta.get("name", "").lower()
+                    if any(clave in nombre for clave in ("archiv", "bitacora", "asesoria")):
+                        return carpeta["id"]
+                if subcarpetas:
+                    return subcarpetas[0]["id"]
+            raise
+
+    @staticmethod
+    def _es_archivo_bitacora(nombre_archivo: str) -> bool:
+        """Excluye archivos auxiliares como 'PLAN DE INVERSION' al identificar la bitácora."""
+        normalizado = nombre_archivo.lower()
+        return "inversi" not in normalizado
+
+    @staticmethod
+    def _recolectar_mapa_bitacoras(id_folder_bitacoras: str) -> Dict[str, Dict[str, str]]:
+        """
+        Recolecta bitácoras (.xlsx) tanto directamente en la carpeta como dentro de subcarpetas
+        individuales por empresario (<Documento> - <NOMBRE>).
+        """
+        mapa_bitacoras: Dict[str, Dict[str, str]] = {}
+
+        archivos_directos = drive_service.listar_archivos_carpeta(id_folder_bitacoras)
+        if isinstance(archivos_directos, list):
+            for archivo in archivos_directos:
+                nombre_arch = archivo.get("name", "")
+                if not DataPipelineService._es_archivo_bitacora(nombre_arch):
+                    continue
+                match = re.search(r'\d+', nombre_arch)
+                if match:
+                    mapa_bitacoras[match.group()] = {"id": archivo["id"], "nombre": nombre_arch}
+
+        subcarpetas = drive_service.listar_subcarpetas(id_folder_bitacoras)
+        if isinstance(subcarpetas, list):
+            for sub in subcarpetas:
+                archivos_sub = drive_service.listar_archivos_carpeta(sub["id"])
+                if not isinstance(archivos_sub, list):
+                    continue
+                for archivo in archivos_sub:
+                    nombre_arch = archivo.get("name", "")
+                    if not DataPipelineService._es_archivo_bitacora(nombre_arch):
+                        continue
+                    match = re.search(r'\d+', nombre_arch) or re.search(r'\d+', sub.get("name", ""))
+                    if match:
+                        mapa_bitacoras[match.group()] = {"id": archivo["id"], "nombre": nombre_arch}
+                        break
+
+        return mapa_bitacoras
+
     def obtener_catalogo_empresarios(self, forzar: bool = False) -> SincronizacionResponse:
         """
         Retorna la lista de empresarios utilizando la caché si es válida,
@@ -104,28 +184,15 @@ class DataPipelineService:
 
         # Sincronización real con Google Drive
         try:
-            # Paso 1: Buscar carpeta 'Asesorias'
-            id_folder_asesorias = drive_service.buscar_id_por_nombre(FOLDER_ASESORIAS_NAME, es_carpeta=True)
-
-            # Paso 2: Descargar 'Lista Emprendedores.xlsx'
-            id_excel_lista = drive_service.buscar_id_por_nombre(FILE_LISTA_EMPRENDEDORES_NAME, parent_id=id_folder_asesorias)
+            # Paso 1: Resolver carpeta raíz y descargar archivo maestro (Lista Emprendedores o DX1)
+            id_folder_asesorias = self._resolver_carpeta_raiz()
+            id_excel_lista = self._resolver_archivo_maestro(id_folder_asesorias)
             bytes_lista = drive_service.descargar_archivo_bytes(id_excel_lista)
             lista_emprendedores = excel_service.procesar_hoja_emprendedores(bytes_lista)
 
-            # Paso 3: Listar bitácoras en 'Asesorias_2026'
-            id_folder_2026 = drive_service.buscar_id_por_nombre(FOLDER_ASESORIAS_2026_NAME, parent_id=id_folder_asesorias, es_carpeta=True)
-            archivos_bitacoras = drive_service.listar_archivos_carpeta(id_folder_2026)
-
-            # Paso 4: Cruzar por cédula
-            mapa_bitacoras = {}
-            for archivo in archivos_bitacoras:
-                match = re.search(r'\d+', archivo['name'])
-                if match:
-                    cedula_num = match.group()
-                    mapa_bitacoras[cedula_num] = {
-                        "id": archivo['id'],
-                        "nombre": archivo['name']
-                    }
+            # Paso 2: Listar bitácoras (directas o en subcarpetas por empresario) y cruzar por cédula
+            id_folder_2026 = self._resolver_carpeta_bitacoras(id_folder_asesorias)
+            mapa_bitacoras = self._recolectar_mapa_bitacoras(id_folder_2026)
 
             resultado: List[EmpresarioResponse] = []
             for emp in lista_emprendedores:

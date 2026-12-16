@@ -124,6 +124,49 @@ class TestDataPipelineService(unittest.TestCase):
         self.assertEqual(bit2.origen, "cache")
         self.assertEqual(mock_drive.descargar_archivo_bytes.call_count, 2)
 
+    @patch("app.services.data_pipeline_service.excel_service")
+    @patch("app.services.data_pipeline_service.drive_service")
+    def test_sincronizacion_con_dx1_y_subcarpetas_por_empresario(self, mock_drive, mock_excel):
+        """Verifica resolución de maestro DX1 y bitácoras dentro de subcarpetas excluyendo Plan de Inversión."""
+        mock_drive.buscar_id_por_nombre.side_effect = [
+            "root-folder",
+            FileNotFoundError("No Lista Emprendedores.xlsx"),
+            FileNotFoundError("No Asesorias_2026"),
+        ]
+        mock_drive.listar_subcarpetas.side_effect = [
+            [{"id": "carpeta-archivp", "name": "Archivp"}],
+            [{"id": "sub-821254", "name": "821254 - YANINA MAIRET BELLO TORRES"}],
+        ]
+        mock_drive.listar_archivos_carpeta.side_effect = [
+            [{"id": "dx1-id", "name": "DX1_Yaru_Virtual_2025_prueba.xlsx"}],
+            [],
+            [
+                {"id": "inv-id", "name": "821254 YANINA MAIRET BELLO TORRES PLAN DE INVERSION.xlsx"},
+                {"id": "bit-yanina", "name": "P.P.T. 821254 YANINA MAIRET BELLO TORRES.xlsx"},
+            ],
+        ]
+        mock_drive.descargar_archivo_bytes.return_value = b"dx1-bytes"
+        mock_excel.procesar_hoja_emprendedores.return_value = [
+            {
+                "id": "1",
+                "cedula": "821254",
+                "nombre": "Yanina Mairet Bello Torres",
+                "empresa": "Yanina Modas",
+                "sector": "Confección",
+            }
+        ]
+
+        res = self.pipeline.obtener_catalogo_empresarios(forzar=True)
+
+        self.assertEqual(res.drive_status, "connected")
+        self.assertEqual(res.total_empresarios, 1)
+        self.assertTrue(res.empresarios[0].tiene_bitacora)
+        self.assertEqual(res.empresarios[0].bitacora_file_id, "bit-yanina")
+        self.assertEqual(
+            res.empresarios[0].archivo_bitacora,
+            "P.P.T. 821254 YANINA MAIRET BELLO TORRES.xlsx",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
